@@ -8,7 +8,7 @@
     />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src https: http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none';"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src https:; base-uri 'none'; form-action 'none';"
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="theme-color" content="#101010" />
@@ -190,6 +190,7 @@
         </div>
 
         <form id="composer-form" class="composer" novalidate>
+          <label class="sr-only" for="new-title-input">Название новой переписки</label>
           <input
             id="new-title-input"
             type="text"
@@ -198,6 +199,7 @@
             maxlength="120"
           />
           <div class="composer-row">
+            <label class="sr-only" for="prompt-input">Поручение для Antigravity 2</label>
             <textarea
               id="prompt-input"
               rows="2"

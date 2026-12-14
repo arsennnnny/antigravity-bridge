@@ -286,7 +286,12 @@ export class AuthService {
 
     this.challenges = new Map();
     this.sessions = new Map();
-    this.dummyHashPromise = hashSecret(randomBytes(32).toString('hex'));
+    this.dummyHashPromise = null;
+  }
+
+  async #getDummyHash() {
+    this.dummyHashPromise ??= hashSecret(randomBytes(32).toString('hex'));
+    return this.dummyHashPromise;
   }
 
   #cleanupExpired(current) {
@@ -323,7 +328,7 @@ export class AuthService {
     // Always run scrypt even on unknown username to resist timing side-channels
     const targetHash = userMatches
       ? this.config.passwordHash
-      : await this.dummyHashPromise;
+      : await this.#getDummyHash();
     const passwordMatches = await verifySecret(password, targetHash);
 
     if (!userMatches || !passwordMatches) {

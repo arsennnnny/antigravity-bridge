@@ -56,11 +56,18 @@ function applyCorsHeaders(req, res, allowedOrigins) {
     return true;
   }
 
-  if (!allowedOrigins.has(origin)) {
+  let matchedOrigin = null;
+  for (const allowed of allowedOrigins) {
+    if (allowed === origin) {
+      matchedOrigin = allowed;
+      break;
+    }
+  }
+  if (matchedOrigin === null) {
     return false;
   }
 
-  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Origin', matchedOrigin);
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
