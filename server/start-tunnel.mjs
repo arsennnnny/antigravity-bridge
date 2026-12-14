@@ -11,8 +11,11 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const CLOUDFLARED_BIN =
-  process.env.CLOUDFLARED_BIN || join(homedir(), '.local', 'bin', 'cloudflared');
+const DEFAULT_CLOUDFLARED =
+  process.platform === 'win32'
+    ? 'cloudflared.exe'
+    : join(homedir(), '.local', 'bin', 'cloudflared');
+const CLOUDFLARED_BIN = process.env.CLOUDFLARED_BIN || DEFAULT_CLOUDFLARED;
 const TARGET_URL = process.env.BRIDGE_TARGET_URL || 'http://127.0.0.1:8787';
 const CONFIG_DIR = join(homedir(), '.config', 'antigravity-bridge');
 const URL_FILE = join(CONFIG_DIR, 'tunnel-url.txt');

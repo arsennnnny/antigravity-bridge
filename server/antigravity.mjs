@@ -202,7 +202,9 @@ export class AntigravityAdapter {
       process.env.ANTIGRAVITY_APP_DATA_DIR ??
       join(homedir(), '.gemini', 'antigravity');
     this.brainDir = join(this.appDataDir, 'brain');
-    this.agentApiBin = options.agentApiBin ?? 'agentapi';
+    this.agentApiBin =
+      options.agentApiBin ??
+      (process.platform === 'win32' ? 'agentapi.exe' : 'agentapi');
     this.defaultProjectId = options.defaultProjectId ?? 'outside-of-project';
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.execFileImpl = options.execFileImpl ?? execFileAsync;
