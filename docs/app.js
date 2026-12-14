@@ -10,8 +10,24 @@ const STORAGE_BRIDGE_URL_KEY = 'ag_bridge_url';
 const STORAGE_DEVICE_TOKEN_KEY = 'ag_bridge_device_token';
 const SESSION_TOKEN_KEY = 'ag_bridge_session';
 const SESSION_USER_KEY = 'ag_bridge_user';
+const SAFE_TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
+const SAFE_USERNAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const POLL_RUNNING_MS = 2500;
 const POLL_IDLE_MS = 12000;
+
+function sanitizeToken(value) {
+  if (typeof value !== 'string' || !SAFE_TOKEN_RE.test(value)) {
+    throw new Error('Некорректный формат токена от сервера.');
+  }
+  return value.replaceAll(/[^A-Za-z0-9_-]/g, '');
+}
+
+function sanitizeUsername(value) {
+  if (typeof value !== 'string' || !SAFE_USERNAME_RE.test(value)) {
+    throw new Error('Некорректный формат имени пользователя от сервера.');
+  }
+  return value.replaceAll(/[^A-Za-z0-9._-]/g, '');
+}
 
 const state = {
   bridgeUrl: '',
@@ -411,12 +427,14 @@ async function handleTotpSubmit(event) {
       },
     });
     state.challengeToken = '';
-    state.sessionToken = result.sessionToken;
-    state.username = result.username;
-    sessionStorage.setItem(SESSION_TOKEN_KEY, state.sessionToken);
-    sessionStorage.setItem(SESSION_USER_KEY, state.username);
+    const cleanSessionToken = sanitizeToken(result.sessionToken);
+    const cleanUsername = sanitizeUsername(result.username);
+    state.sessionToken = cleanSessionToken;
+    state.username = cleanUsername;
+    sessionStorage.setItem(SESSION_TOKEN_KEY, cleanSessionToken);
+    sessionStorage.setItem(SESSION_USER_KEY, cleanUsername);
     if (result.deviceToken) {
-      localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, result.deviceToken);
+      localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, sanitizeToken(result.deviceToken));
     } else {
       localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
     }
@@ -567,12 +585,14 @@ async function boot() {
           auth: false,
           body: { deviceToken: savedDeviceToken },
         });
-        state.sessionToken = auto.sessionToken;
-        state.username = auto.username;
-        sessionStorage.setItem(SESSION_TOKEN_KEY, state.sessionToken);
-        sessionStorage.setItem(SESSION_USER_KEY, state.username);
+        const cleanSessionToken = sanitizeToken(auto.sessionToken);
+        const cleanUsername = sanitizeUsername(auto.username);
+        state.sessionToken = cleanSessionToken;
+        state.username = cleanUsername;
+        sessionStorage.setItem(SESSION_TOKEN_KEY, cleanSessionToken);
+        sessionStorage.setItem(SESSION_USER_KEY, cleanUsername);
         if (auto.deviceToken) {
-          localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, auto.deviceToken);
+          localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, sanitizeToken(auto.deviceToken));
         }
         enterApp();
         return;
