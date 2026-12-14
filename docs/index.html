@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src https: http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none';"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#101010" />
+    <title>Antigravity Bridge</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main id="auth-screen" class="auth-screen">
+      <section class="auth-card" aria-labelledby="auth-title">
+        <div class="brand-row">
+          <img src="./icon.svg" alt="" class="brand-icon" width="32" height="32" />
+          <div>
+            <h1 id="auth-title">Antigravity Bridge</h1>
+            <p class="subtitle">Защищённый удалённый доступ к Antigravity 2</p>
+          </div>
+        </div>
+
+        <div id="auth-error" class="alert alert-error hidden" role="alert"></div>
+        <div id="auth-info" class="alert alert-info hidden" role="status"></div>
+
+        <form id="login-form" class="stack" novalidate>
+          <label class="field">
+            <span>Адрес моста (HTTPS Tailscale / Tunnel)</span>
+            <input
+              id="bridge-url"
+              name="bridgeUrl"
+              type="url"
+              inputmode="url"
+              placeholder="https://your-pc.tailnet.ts.net"
+              autocomplete="url"
+              required
+            />
+          </label>
+
+          <label class="field">
+            <span>Логин</span>
+            <input
+              id="username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              autocapitalize="none"
+              spellcheck="false"
+              required
+            />
+          </label>
+
+          <label class="field">
+            <span>Пароль</span>
+            <input
+              id="password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required
+            />
+          </label>
+
+          <button id="login-submit" type="submit" class="btn btn-primary">
+            Продолжить к 2FA
+          </button>
+        </form>
+
+        <form id="totp-form" class="stack hidden" novalidate>
+          <p class="totp-hint">
+            Откройте <strong>Google Authenticator</strong> и введите 6-значный код
+            (или одноразовый резервный код).
+          </p>
+
+          <label class="field">
+            <span>Код 2FA</span>
+            <input
+              id="totp-code"
+              name="code"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              placeholder="123456"
+              maxlength="24"
+              required
+            />
+          </label>
+
+          <div class="row-actions">
+            <button id="totp-back" type="button" class="btn btn-ghost">Назад</button>
+            <button id="totp-submit" type="submit" class="btn btn-primary">
+              Войти
+            </button>
+          </div>
+        </form>
+
+        <p class="security-note">
+          Проверка пароля (scrypt) и Google Authenticator выполняется только на вашем ПК.
+          В этом сайте нет никаких ключей и секретов.
+        </p>
+      </section>
+    </main>
+
+    <div id="app-screen" class="app-shell hidden">
+      <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+
+      <aside id="sidebar" class="sidebar" aria-label="Список переписок">
+        <div class="sidebar-header">
+          <div class="brand-compact">
+            <img src="./icon.svg" alt="" width="22" height="22" />
+            <span>Antigravity 2</span>
+          </div>
+          <button
+            id="new-chat-btn"
+            type="button"
+            class="btn btn-primary btn-sm"
+            title="Новая переписка"
+          >
+            + Новый
+          </button>
+        </div>
+
+        <div class="sidebar-toolbar">
+          <span id="user-badge" class="user-badge"></span>
+          <button id="refresh-list-btn" type="button" class="btn btn-ghost btn-sm">
+            Обновить
+          </button>
+        </div>
+
+        <ul id="conversation-list" class="conversation-list"></ul>
+
+        <div class="sidebar-footer">
+          <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">
+            Выйти
+          </button>
+          <button id="logout-all-btn" type="button" class="btn btn-danger btn-sm">
+            Завершить все сессии
+          </button>
+        </div>
+      </aside>
+
+      <section class="chat-pane">
+        <header class="chat-header">
+          <button
+            id="menu-btn"
+            type="button"
+            class="btn btn-ghost icon-btn"
+            aria-label="Открыть список переписок"
+          >
+            ☰
+          </button>
+
+          <div class="chat-title-wrap">
+            <h2 id="chat-title">Новая переписка</h2>
+            <span id="run-state-badge" class="status-pill status-idle">Готов</span>
+          </div>
+
+          <div class="header-controls">
+            <label class="sr-only" for="model-select">Модель</label>
+            <select id="model-select" class="model-select" title="Модель агента">
+              <option value="pro">Pro</option>
+              <option value="flash">Flash</option>
+              <option value="flash_lite">Flash Lite</option>
+            </select>
+            <button
+              id="archive-chat-btn"
+              type="button"
+              class="btn btn-ghost btn-sm hidden"
+              title="Архивировать переписку"
+            >
+              Архив
+            </button>
+          </div>
+        </header>
+
+        <div id="app-error" class="alert alert-error hidden" role="alert"></div>
+
+        <div id="messages-container" class="messages-container" aria-live="polite">
+          <div class="empty-state">
+            <p>Напишите задачу ниже — в Antigravity 2 на вашем ПК сразу создастся новая переписка.</p>
+          </div>
+        </div>
+
+        <form id="composer-form" class="composer" novalidate>
+          <input
+            id="new-title-input"
+            type="text"
+            class="title-input"
+            placeholder="Название новой переписки (необязательно)"
+            maxlength="120"
+          />
+          <div class="composer-row">
+            <textarea
+              id="prompt-input"
+              rows="2"
+              placeholder="Напишите поручение для Antigravity 2..."
+              maxlength="16000"
+              required
+            ></textarea>
+            <button id="send-btn" type="submit" class="btn btn-primary send-btn">
+              Отправить
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
