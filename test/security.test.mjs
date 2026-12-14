@@ -222,9 +222,80 @@ describe('Bridge HTTP end-to-end security controls', () => {
     assert.ok(Number(locked.headers.get('retry-after')) > 0);
   });
 
-  it('frontend docs/ files contain zero dangerous DOM sinks or third-party scripts', async () => {
+  it('supports remembered trusted device login with token rotation and revokes on logout-all', async () => {
+    clock += 20 * 60 * 1000;
+    const ua = 'iPhoneSafari/18.0';
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': ua },
+      body: JSON.stringify({ username: 'arseny', password: runtimePassword }),
+    });
+    const loginData = await loginRes.json();
+
+    const code = generateTotpCode(totpSecret, clock);
+    const verifyRes = await fetch(`${baseUrl}/api/auth/verify-2fa`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': ua },
+      body: JSON.stringify({
+        challengeToken: loginData.challengeToken,
+        code,
+        rememberDevice: true,
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const verifyData = await verifyRes.json();
+    assert.ok(verifyData.deviceToken && verifyData.deviceToken.length >= 32);
+
+    // Different User-Agent cannot use device token
+    const badUa = await fetch(`${baseUrl}/api/auth/device-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'EvilUA/1.0' },
+      body: JSON.stringify({ deviceToken: verifyData.deviceToken }),
+    });
+    assert.equal(badUa.status, 401);
+
+    // Same User-Agent logs in and receives rotated device token
+    const autoRes = await fetch(`${baseUrl}/api/auth/device-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': ua },
+      body: JSON.stringify({ deviceToken: verifyData.deviceToken }),
+    });
+    assert.equal(autoRes.status, 200);
+    const autoData = await autoRes.json();
+    assert.notEqual(autoData.deviceToken, verifyData.deviceToken);
+
+    // Old pre-rotation device token is rejected
+    const replayOld = await fetch(`${baseUrl}/api/auth/device-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': ua },
+      body: JSON.stringify({ deviceToken: verifyData.deviceToken }),
+    });
+    assert.equal(replayOld.status, 401);
+
+    // logout-all revokes all trusted devices too
+    const logoutAll = await fetch(`${baseUrl}/api/auth/logout-all`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${autoData.sessionToken}`,
+        'Content-Type': 'application/json',
+        'User-Agent': ua,
+      },
+      body: '{}',
+    });
+    assert.equal(logoutAll.status, 200);
+
+    const afterRevoke = await fetch(`${baseUrl}/api/auth/device-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': ua },
+      body: JSON.stringify({ deviceToken: autoData.deviceToken }),
+    });
+    assert.equal(afterRevoke.status, 401);
+  });
+
+  it('frontend docs/ files contain zero dangerous DOM sinks, external scripts, or API caching', async () => {
     const docsDir = join(import.meta.dirname, '..', 'docs');
-    for (const file of ['index.html', 'app.js', 'markdown.js']) {
+    for (const file of ['index.html', 'app.js', 'markdown.js', 'sw.js']) {
       const src = await readFile(join(docsDir, file), 'utf8');
       assert.equal(/\.innerHTML\b/.test(src), false, `${file} must not use .innerHTML`);
       assert.equal(/\.outerHTML\b/.test(src), false, `${file} must not use .outerHTML`);
@@ -233,5 +304,10 @@ describe('Bridge HTTP end-to-end security controls', () => {
       assert.equal(/\bnew\s+Function\s*\(/.test(src), false, `${file} must not use Function`);
       assert.equal(/<script[^>]+src=["']https?:\/\//i.test(src), false, `${file} has external script`);
     }
+    const swSrc = await readFile(join(docsDir, 'sw.js'), 'utf8');
+    assert.ok(
+      swSrc.includes('url.origin !== self.location.origin'),
+      'sw.js must skip cross-origin API requests',
+    );
   });
 });

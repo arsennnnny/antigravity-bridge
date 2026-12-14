@@ -13,12 +13,22 @@ function isSafeHttpUrl(rawUrl) {
   }
 }
 
+function findNextSpecial(text, startIdx) {
+  let pos = text.length;
+  for (const ch of ['`', '*', '[']) {
+    const found = text.indexOf(ch, startIdx);
+    if (found !== -1 && found < pos) {
+      pos = found;
+    }
+  }
+  return pos;
+}
+
 function appendInlineNodes(parent, text) {
   let idx = 0;
   const len = text.length;
 
   while (idx < len) {
-    // Inline code: `code`
     if (text[idx] === '`') {
       const close = text.indexOf('`', idx + 1);
       if (close !== -1) {
@@ -30,7 +40,6 @@ function appendInlineNodes(parent, text) {
       }
     }
 
-    // Bold: **text**
     if (text.startsWith('**', idx)) {
       const close = text.indexOf('**', idx + 2);
       if (close !== -1 && close > idx + 2) {
@@ -42,7 +51,6 @@ function appendInlineNodes(parent, text) {
       }
     }
 
-    // Markdown link: [label](https://...)
     if (text[idx] === '[') {
       const closeBracket = text.indexOf(']', idx + 1);
       if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
@@ -64,30 +72,51 @@ function appendInlineNodes(parent, text) {
       }
     }
 
-    // Plain text slice up to the next candidate token
     const nextSpecial = findNextSpecial(text, idx + 1);
     parent.appendChild(document.createTextNode(text.slice(idx, nextSpecial)));
     idx = nextSpecial;
   }
 }
 
-function findNextSpecial(text, startIdx) {
-  let pos = text.length;
-  for (const ch of ['`', '*', '[']) {
-    const found = text.indexOf(ch, startIdx);
-    if (found !== -1 && found < pos) {
-      pos = found;
-    }
-  }
-  return pos;
-}
+function createCodeBlock(lines, langLabel) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'code-block';
 
-function createCodeBlock(lines) {
+  const textValue = lines.join('\n');
+  const bar = document.createElement('div');
+  bar.className = 'code-block-bar';
+
+  const langSpan = document.createElement('span');
+  langSpan.textContent = langLabel || 'code';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'code-copy-btn';
+  copyBtn.textContent = 'Копировать';
+  copyBtn.addEventListener('click', () => {
+    if (!navigator.clipboard?.writeText) {
+      return;
+    }
+    navigator.clipboard
+      .writeText(textValue)
+      .then(() => {
+        copyBtn.textContent = 'Скопировано';
+        setTimeout(() => {
+          copyBtn.textContent = 'Копировать';
+        }, 1500);
+      })
+      .catch(() => {});
+  });
+
+  bar.append(langSpan, copyBtn);
+
   const pre = document.createElement('pre');
   const code = document.createElement('code');
-  code.textContent = lines.join('\n');
+  code.textContent = textValue;
   pre.appendChild(code);
-  return pre;
+
+  wrapper.append(bar, pre);
+  return wrapper;
 }
 
 function renderHeading(line) {
@@ -103,6 +132,14 @@ function renderHeading(line) {
   return el;
 }
 
+function isOrderedListItem(line) {
+  let i = 0;
+  while (i < line.length && i < 4 && line[i] >= '0' && line[i] <= '9') {
+    i += 1;
+  }
+  return i > 0 && line[i] === '.' && line[i + 1] === ' ';
+}
+
 export function renderSafeMarkdown(text) {
   const fragment = document.createDocumentFragment();
   const lines = String(text ?? '').replaceAll('\r\n', '\n').split('\n');
@@ -111,15 +148,15 @@ export function renderSafeMarkdown(text) {
   while (i < lines.length) {
     const line = lines[i];
 
-    // Fenced code block
     if (line.startsWith('```')) {
+      const langLabel = line.slice(3).trim().slice(0, 24);
       const codeLines = [];
       i += 1;
       while (i < lines.length && !lines[i].startsWith('```')) {
         codeLines.push(lines[i]);
         i += 1;
       }
-      fragment.appendChild(createCodeBlock(codeLines));
+      fragment.appendChild(createCodeBlock(codeLines, langLabel));
       i += 1;
       continue;
     }
@@ -136,7 +173,14 @@ export function renderSafeMarkdown(text) {
       continue;
     }
 
-    // Unordered list
+    if (line.startsWith('> ')) {
+      const bq = document.createElement('blockquote');
+      appendInlineNodes(bq, line.slice(2).trim());
+      fragment.appendChild(bq);
+      i += 1;
+      continue;
+    }
+
     if (line.startsWith('- ') || line.startsWith('* ')) {
       const ul = document.createElement('ul');
       while (i < lines.length && (lines[i].startsWith('- ') || lines[i].startsWith('* '))) {
@@ -149,7 +193,19 @@ export function renderSafeMarkdown(text) {
       continue;
     }
 
-    // Paragraph
+    if (isOrderedListItem(line)) {
+      const ol = document.createElement('ol');
+      while (i < lines.length && isOrderedListItem(lines[i])) {
+        const dotIdx = lines[i].indexOf('. ');
+        const li = document.createElement('li');
+        appendInlineNodes(li, lines[i].slice(dotIdx + 2).trim());
+        ol.appendChild(li);
+        i += 1;
+      }
+      fragment.appendChild(ol);
+      continue;
+    }
+
     const p = document.createElement('p');
     appendInlineNodes(p, line);
     fragment.appendChild(p);

@@ -1,19 +1,35 @@
 /**
- * Antigravity Bridge client (GitHub Pages).
+ * Antigravity Bridge client (GitHub Pages PWA).
  * Stores zero secrets in code. Session tokens live strictly in sessionStorage.
- * All DOM updates use textContent / createElement (zero innerHTML).
+ * All DOM updates use textContent / createElement (zero dangerous HTML sinks).
  */
 
 import { renderSafeMarkdown } from './markdown.js';
 
 const STORAGE_BRIDGE_URL_KEY = 'ag_bridge_url';
 const STORAGE_DEVICE_TOKEN_KEY = 'ag_bridge_device_token';
+const STORAGE_MODEL_KEY = 'ag_bridge_model';
 const SESSION_TOKEN_KEY = 'ag_bridge_session';
 const SESSION_USER_KEY = 'ag_bridge_user';
+
 const SAFE_TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const SAFE_USERNAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const POLL_RUNNING_MS = 2500;
 const POLL_IDLE_MS = 12000;
+const DEFAULT_MODEL = 'gemini-4-neon-high';
+
+const MODEL_LABELS = Object.freeze({
+  'gemini-4-neon-xhigh': 'Gemini 4 Neon · XHigh',
+  'gemini-4-neon-high': 'Gemini 4 Neon · High',
+  'gemini-4-neon-medium': 'Gemini 4 Neon · Medium',
+  'gemini-4-neon-low': 'Gemini 4 Neon · Low',
+  'claude-opus-5-5-medium': 'Claude Opus 5.5 · Medium',
+  'gemini-4-hydrogen-tiered-high': 'Gemini 4 Hydrogen · High',
+  'gemini-4-hydrogen-medium': 'Gemini 4 Hydrogen · Medium',
+  pro: 'Auto · Pro',
+  flash: 'Auto · Flash',
+  flash_lite: 'Auto · Flash Lite',
+});
 
 function sanitizeToken(value) {
   if (typeof value !== 'string' || !SAFE_TOKEN_RE.test(value)) {
@@ -29,15 +45,36 @@ function sanitizeUsername(value) {
   return value.replaceAll(/[^A-Za-z0-9._-]/g, '');
 }
 
+function resolveTrustedModel(value) {
+  for (const key of Object.keys(MODEL_LABELS)) {
+    if (key === value) {
+      return key;
+    }
+  }
+  return DEFAULT_MODEL;
+}
+
+function formatModelLabel(modelId) {
+  if (!modelId) {
+    return '';
+  }
+  if (Object.hasOwn(MODEL_LABELS, modelId)) {
+    return MODEL_LABELS[modelId];
+  }
+  return String(modelId);
+}
+
 const state = {
   bridgeUrl: '',
   sessionToken: '',
   username: '',
   challengeToken: '',
+  selectedModel: DEFAULT_MODEL,
   conversations: [],
   activeConversationId: null,
   activeRunState: 'RUN_STATE_IDLE',
   pollTimer: null,
+  deferredInstallPrompt: null,
 };
 
 const el = {
@@ -66,14 +103,17 @@ const el = {
   userBadge: document.getElementById('user-badge'),
   conversationList: document.getElementById('conversation-list'),
   chatTitle: document.getElementById('chat-title'),
+  runStateDot: document.getElementById('run-state-dot'),
   runStateBadge: document.getElementById('run-state-badge'),
   modelSelect: document.getElementById('model-select'),
   archiveChatBtn: document.getElementById('archive-chat-btn'),
   messagesContainer: document.getElementById('messages-container'),
   composerForm: document.getElementById('composer-form'),
-  newTitleInput: document.getElementById('new-title-input'),
   promptInput: document.getElementById('prompt-input'),
   sendBtn: document.getElementById('send-btn'),
+  pwaInstallBox: document.getElementById('pwa-install-box'),
+  pwaInstallBtn: document.getElementById('pwa-install-btn'),
+  pwaIosHint: document.getElementById('pwa-ios-hint'),
 };
 
 function normalizeBridgeUrl(raw) {
@@ -85,13 +125,13 @@ function normalizeBridgeUrl(raw) {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('Введите корректный URL адреса моста (например, https://pc.tailnet.ts.net).');
+    throw new Error('Введите корректный HTTPS-адрес моста.');
   }
 
   const isLocal =
     parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
   if (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) {
-    throw new Error('Для удалённого подключения разрешён только защищённый HTTPS.');
+    throw new Error('Разрешён только защищённый HTTPS.');
   }
   return parsed.origin;
 }
@@ -109,6 +149,61 @@ function showAlert(node, message) {
 function setDrawerOpen(open) {
   el.sidebar.classList.toggle('open', open);
   el.drawerBackdrop.classList.toggle('hidden', !open);
+}
+
+function autoResizeComposer() {
+  el.promptInput.style.height = 'auto';
+  const nextHeight = Math.min(el.promptInput.scrollHeight, 140);
+  el.promptInput.style.height = `${Math.max(24, nextHeight)}px`;
+}
+
+function isRunningStandalone() {
+  return (
+    globalThis.matchMedia?.('(display-mode: standalone)').matches === true ||
+    globalThis.navigator?.standalone === true
+  );
+}
+
+function setupPwaInstallUi() {
+  if (isRunningStandalone()) {
+    el.pwaInstallBox.classList.add('hidden');
+    return;
+  }
+
+  const ua = globalThis.navigator?.userAgent || '';
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  if (isIos) {
+    el.pwaInstallBox.classList.remove('hidden');
+    el.pwaIosHint.classList.remove('hidden');
+  }
+
+  globalThis.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    state.deferredInstallPrompt = event;
+    el.pwaInstallBox.classList.remove('hidden');
+    el.pwaInstallBtn.classList.remove('hidden');
+    el.pwaIosHint.classList.add('hidden');
+  });
+
+  el.pwaInstallBtn.addEventListener('click', async () => {
+    if (!state.deferredInstallPrompt) {
+      return;
+    }
+    state.deferredInstallPrompt.prompt();
+    try {
+      await state.deferredInstallPrompt.userChoice;
+    } catch {
+      // Ignore dismissed install prompt
+    }
+    state.deferredInstallPrompt = null;
+    el.pwaInstallBox.classList.add('hidden');
+  });
+}
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  }
 }
 
 async function apiRequest(path, { method = 'GET', body = null, auth = true } = {}) {
@@ -131,9 +226,7 @@ async function apiRequest(path, { method = 'GET', body = null, auth = true } = {
       cache: 'no-store',
     });
   } catch {
-    throw new Error(
-      'Не удалось подключиться к вашему ПК. Проверьте, что включён Tailscale и запущен Antigravity 2.',
-    );
+    throw new Error('Не удалось подключиться к ПК. Проверьте, что ПК включён и запущен Antigravity 2.');
   }
 
   let payload = {};
@@ -257,7 +350,7 @@ function renderConversationList() {
 
     const statusSpan = document.createElement('span');
     statusSpan.textContent =
-      conv?.state?.runState === 'RUN_STATE_RUNNING' ? '● Работает' : 'Готов';
+      conv?.state?.runState === 'RUN_STATE_RUNNING' ? '● Работает' : '';
 
     const timeSpan = document.createElement('span');
     timeSpan.textContent = formatShortTime(conv?.state?.updateTime);
@@ -277,21 +370,44 @@ function updateRunBadge(runState) {
   state.activeRunState = runState || 'RUN_STATE_IDLE';
   const running = state.activeRunState === 'RUN_STATE_RUNNING';
   el.runStateBadge.textContent = running ? 'Работает…' : 'Готов';
-  el.runStateBadge.className = `status-pill ${running ? 'status-running' : 'status-idle'}`;
+  el.runStateDot.className = `status-dot ${running ? 'dot-running' : 'dot-idle'}`;
 }
 
-function renderMessages(messages) {
-  el.messagesContainer.replaceChildren();
+function createEmptyStateNode() {
+  const empty = document.createElement('div');
+  empty.className = 'empty-state';
+
+  const img = document.createElement('img');
+  img.src = './icon.svg';
+  img.alt = '';
+  img.width = 44;
+  img.height = 44;
+  img.className = 'empty-icon';
+
+  const title = document.createElement('p');
+  title.className = 'empty-title';
+  title.textContent = state.activeConversationId ? 'Запуск агента…' : 'Чем займёмся?';
+
+  const sub = document.createElement('p');
+  sub.className = 'empty-sub';
+  sub.textContent = state.activeConversationId
+    ? 'Ответ скоро появится здесь.'
+    : 'Задача сразу появится в Antigravity 2 на вашем ПК.';
+
+  empty.append(img, title, sub);
+  return empty;
+}
+
+function renderMessages(messages, { forceScroll = false } = {}) {
+  const container = el.messagesContainer;
+  const distanceFromBottom =
+    container.scrollHeight - container.scrollTop - container.clientHeight;
+  const shouldAutoScroll = forceScroll || distanceFromBottom < 80;
+
+  container.replaceChildren();
 
   if (!messages || messages.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'empty-state';
-    const p = document.createElement('p');
-    p.textContent = state.activeConversationId
-      ? 'Сообщений пока нет — агент запускается…'
-      : 'Напишите задачу ниже — в Antigravity 2 на вашем ПК сразу создастся новая переписка.';
-    empty.appendChild(p);
-    el.messagesContainer.appendChild(empty);
+    container.appendChild(createEmptyStateNode());
     return;
   }
 
@@ -309,33 +425,47 @@ function renderMessages(messages) {
       }
     }
 
-    if (Array.isArray(msg.tools) && msg.tools.length > 0) {
-      const toolsWrap = document.createElement('div');
-      toolsWrap.className = 'msg-tools';
-      for (const toolName of msg.tools) {
-        const chip = document.createElement('span');
-        chip.className = 'tool-chip';
-        chip.textContent = toolName;
-        toolsWrap.appendChild(chip);
+    const hasTools = Array.isArray(msg.tools) && msg.tools.length > 0;
+    const hasModel = msg.role === 'assistant' && Boolean(msg.model);
+    if (hasTools || hasModel) {
+      const metaRow = document.createElement('div');
+      metaRow.className = 'msg-meta-row';
+
+      if (hasModel) {
+        const modelTag = document.createElement('span');
+        modelTag.className = 'model-tag';
+        modelTag.textContent = formatModelLabel(msg.model);
+        metaRow.appendChild(modelTag);
       }
-      article.appendChild(toolsWrap);
+
+      if (hasTools) {
+        for (const toolName of msg.tools) {
+          const chip = document.createElement('span');
+          chip.className = 'tool-chip';
+          chip.textContent = toolName;
+          metaRow.appendChild(chip);
+        }
+      }
+
+      article.appendChild(metaRow);
     }
 
-    el.messagesContainer.appendChild(article);
+    container.appendChild(article);
   }
 
-  el.messagesContainer.scrollTop = el.messagesContainer.scrollHeight;
+  if (shouldAutoScroll) {
+    container.scrollTop = container.scrollHeight;
+  }
 }
 
 function setNewConversationMode() {
   stopPolling();
   state.activeConversationId = null;
   el.chatTitle.textContent = 'Новая переписка';
-  el.newTitleInput.classList.remove('hidden');
   el.archiveChatBtn.classList.add('hidden');
   updateRunBadge('RUN_STATE_IDLE');
   renderConversationList();
-  renderMessages([]);
+  renderMessages([], { forceScroll: true });
   setDrawerOpen(false);
 }
 
@@ -347,14 +477,13 @@ async function loadConversations() {
 
 async function openConversation(conversationId) {
   state.activeConversationId = conversationId;
-  el.newTitleInput.classList.add('hidden');
   el.archiveChatBtn.classList.remove('hidden');
   setDrawerOpen(false);
   renderConversationList();
-  await refreshActiveConversation({ silent: false });
+  await refreshActiveConversation({ silent: false, forceScroll: true });
 }
 
-async function refreshActiveConversation({ silent = false } = {}) {
+async function refreshActiveConversation({ silent = false, forceScroll = false } = {}) {
   if (!state.activeConversationId) {
     return;
   }
@@ -362,7 +491,7 @@ async function refreshActiveConversation({ silent = false } = {}) {
     const data = await apiRequest(`/api/conversations/${state.activeConversationId}`);
     el.chatTitle.textContent = formatConversationTitle(data.conversation);
     updateRunBadge(data.conversation?.state?.runState);
-    renderMessages(data.messages);
+    renderMessages(data.messages, { forceScroll });
     if (!silent) {
       showAlert(el.appError, '');
     }
@@ -457,18 +586,14 @@ async function handleComposerSubmit(event) {
 
   el.sendBtn.disabled = true;
   try {
-    const model = el.modelSelect.value;
+    const model = resolveTrustedModel(el.modelSelect.value);
     if (!state.activeConversationId) {
       const created = await apiRequest('/api/conversations', {
         method: 'POST',
-        body: {
-          title: el.newTitleInput.value.trim(),
-          model,
-          prompt: text,
-        },
+        body: { model, prompt: text },
       });
       el.promptInput.value = '';
-      el.newTitleInput.value = '';
+      autoResizeComposer();
       const newId = created?.conversation?.id;
       await loadConversations();
       if (newId) {
@@ -480,8 +605,9 @@ async function handleComposerSubmit(event) {
         body: { content: text, model },
       });
       el.promptInput.value = '';
+      autoResizeComposer();
       updateRunBadge('RUN_STATE_RUNNING');
-      await refreshActiveConversation({ silent: false });
+      await refreshActiveConversation({ silent: false, forceScroll: true });
     }
   } catch (err) {
     showAlert(el.appError, err.message);
@@ -540,6 +666,14 @@ function wireEvents() {
   el.logoutAllBtn.addEventListener('click', () => handleLogout(true));
   el.composerForm.addEventListener('submit', handleComposerSubmit);
 
+  el.modelSelect.addEventListener('change', () => {
+    const trustedModel = resolveTrustedModel(el.modelSelect.value);
+    state.selectedModel = trustedModel;
+    el.modelSelect.value = trustedModel;
+    localStorage.setItem(STORAGE_MODEL_KEY, trustedModel);
+  });
+
+  el.promptInput.addEventListener('input', autoResizeComposer);
   el.promptInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       el.composerForm.requestSubmit();
@@ -547,60 +681,72 @@ function wireEvents() {
   });
 }
 
-async function boot() {
-  wireEvents();
-  const savedUrl = localStorage.getItem(STORAGE_BRIDGE_URL_KEY) || '';
-  el.bridgeUrlInput.value = savedUrl;
+async function tryRestoreSession(savedUrl) {
+  try {
+    state.bridgeUrl = normalizeBridgeUrl(savedUrl);
+  } catch {
+    localStorage.removeItem(STORAGE_BRIDGE_URL_KEY);
+    localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+    clearSession();
+    return;
+  }
 
   const existingToken = sessionStorage.getItem(SESSION_TOKEN_KEY);
   const existingUser = sessionStorage.getItem(SESSION_USER_KEY);
-  if (savedUrl) {
+  if (existingToken) {
+    state.sessionToken = existingToken;
+    state.username = existingUser || '';
     try {
-      state.bridgeUrl = normalizeBridgeUrl(savedUrl);
-    } catch {
-      localStorage.removeItem(STORAGE_BRIDGE_URL_KEY);
-      localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
-      clearSession();
+      const me = await apiRequest('/api/auth/me');
+      state.username = sanitizeUsername(me.username);
+      enterApp();
       return;
+    } catch {
+      sessionStorage.removeItem(SESSION_TOKEN_KEY);
     }
+  }
 
-    if (existingToken) {
-      state.sessionToken = existingToken;
-      state.username = existingUser || '';
-      try {
-        const me = await apiRequest('/api/auth/me');
-        state.username = me.username;
-        enterApp();
-        return;
-      } catch {
-        sessionStorage.removeItem(SESSION_TOKEN_KEY);
-      }
-    }
+  const savedDeviceToken = localStorage.getItem(STORAGE_DEVICE_TOKEN_KEY);
+  if (!savedDeviceToken) {
+    return;
+  }
 
-    const savedDeviceToken = localStorage.getItem(STORAGE_DEVICE_TOKEN_KEY);
-    if (savedDeviceToken) {
-      try {
-        const auto = await apiRequest('/api/auth/device-login', {
-          method: 'POST',
-          auth: false,
-          body: { deviceToken: savedDeviceToken },
-        });
-        const cleanSessionToken = sanitizeToken(auto.sessionToken);
-        const cleanUsername = sanitizeUsername(auto.username);
-        state.sessionToken = cleanSessionToken;
-        state.username = cleanUsername;
-        sessionStorage.setItem(SESSION_TOKEN_KEY, cleanSessionToken);
-        sessionStorage.setItem(SESSION_USER_KEY, cleanUsername);
-        if (auto.deviceToken) {
-          localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, sanitizeToken(auto.deviceToken));
-        }
-        enterApp();
-        return;
-      } catch {
-        localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
-        clearSession();
-      }
+  try {
+    const auto = await apiRequest('/api/auth/device-login', {
+      method: 'POST',
+      auth: false,
+      body: { deviceToken: savedDeviceToken },
+    });
+    const cleanSessionToken = sanitizeToken(auto.sessionToken);
+    const cleanUsername = sanitizeUsername(auto.username);
+    state.sessionToken = cleanSessionToken;
+    state.username = cleanUsername;
+    sessionStorage.setItem(SESSION_TOKEN_KEY, cleanSessionToken);
+    sessionStorage.setItem(SESSION_USER_KEY, cleanUsername);
+    if (auto.deviceToken) {
+      localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, sanitizeToken(auto.deviceToken));
     }
+    enterApp();
+  } catch {
+    localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+    clearSession();
+  }
+}
+
+async function boot() {
+  registerServiceWorker();
+  setupPwaInstallUi();
+  wireEvents();
+
+  const savedModel = resolveTrustedModel(localStorage.getItem(STORAGE_MODEL_KEY));
+  state.selectedModel = savedModel;
+  el.modelSelect.value = savedModel;
+
+  const savedUrl = localStorage.getItem(STORAGE_BRIDGE_URL_KEY) || '';
+  el.bridgeUrlInput.value = savedUrl;
+
+  if (savedUrl) {
+    await tryRestoreSession(savedUrl);
   }
 }
 
