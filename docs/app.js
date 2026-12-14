@@ -7,6 +7,7 @@
 import { renderSafeMarkdown } from './markdown.js';
 
 const STORAGE_BRIDGE_URL_KEY = 'ag_bridge_url';
+const STORAGE_DEVICE_TOKEN_KEY = 'ag_bridge_device_token';
 const SESSION_TOKEN_KEY = 'ag_bridge_session';
 const SESSION_USER_KEY = 'ag_bridge_user';
 const POLL_RUNNING_MS = 2500;
@@ -35,6 +36,7 @@ const el = {
   usernameInput: document.getElementById('username'),
   passwordInput: document.getElementById('password'),
   totpCodeInput: document.getElementById('totp-code'),
+  rememberDeviceInput: document.getElementById('remember-device'),
   loginSubmit: document.getElementById('login-submit'),
   totpSubmit: document.getElementById('totp-submit'),
   totpBack: document.getElementById('totp-back'),
@@ -405,6 +407,7 @@ async function handleTotpSubmit(event) {
       body: {
         challengeToken: state.challengeToken,
         code: el.totpCodeInput.value.trim(),
+        rememberDevice: Boolean(el.rememberDeviceInput?.checked),
       },
     });
     state.challengeToken = '';
@@ -412,6 +415,11 @@ async function handleTotpSubmit(event) {
     state.username = result.username;
     sessionStorage.setItem(SESSION_TOKEN_KEY, state.sessionToken);
     sessionStorage.setItem(SESSION_USER_KEY, state.username);
+    if (result.deviceToken) {
+      localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, result.deviceToken);
+    } else {
+      localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+    }
     el.totpCodeInput.value = '';
     enterApp();
   } catch (err) {
@@ -481,12 +489,16 @@ async function handleArchiveCurrent() {
 
 async function handleLogout(allDevices) {
   const endpoint = allDevices ? '/api/auth/logout-all' : '/api/auth/logout';
+  const deviceToken = localStorage.getItem(STORAGE_DEVICE_TOKEN_KEY) || undefined;
   try {
-    await apiRequest(endpoint, { method: 'POST', body: {} });
+    await apiRequest(endpoint, { method: 'POST', body: { deviceToken } });
   } catch {
     // Clear local session regardless of network errors
   }
-  clearSession(allDevices ? 'Все сессии завершены.' : 'Вы вышли из системы.');
+  localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+  clearSession(
+    allDevices ? 'Все сессии и доверенные устройства сброшены.' : 'Вы вышли из системы.',
+  );
 }
 
 function wireEvents() {
@@ -524,23 +536,50 @@ async function boot() {
 
   const existingToken = sessionStorage.getItem(SESSION_TOKEN_KEY);
   const existingUser = sessionStorage.getItem(SESSION_USER_KEY);
-  if (existingToken && savedUrl) {
+  if (savedUrl) {
     try {
       state.bridgeUrl = normalizeBridgeUrl(savedUrl);
     } catch {
       localStorage.removeItem(STORAGE_BRIDGE_URL_KEY);
+      localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
       clearSession();
       return;
     }
-    state.sessionToken = existingToken;
-    state.username = existingUser || '';
-    try {
-      const me = await apiRequest('/api/auth/me');
-      state.username = me.username;
-      enterApp();
-      return;
-    } catch {
-      clearSession();
+
+    if (existingToken) {
+      state.sessionToken = existingToken;
+      state.username = existingUser || '';
+      try {
+        const me = await apiRequest('/api/auth/me');
+        state.username = me.username;
+        enterApp();
+        return;
+      } catch {
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
+      }
+    }
+
+    const savedDeviceToken = localStorage.getItem(STORAGE_DEVICE_TOKEN_KEY);
+    if (savedDeviceToken) {
+      try {
+        const auto = await apiRequest('/api/auth/device-login', {
+          method: 'POST',
+          auth: false,
+          body: { deviceToken: savedDeviceToken },
+        });
+        state.sessionToken = auto.sessionToken;
+        state.username = auto.username;
+        sessionStorage.setItem(SESSION_TOKEN_KEY, state.sessionToken);
+        sessionStorage.setItem(SESSION_USER_KEY, state.username);
+        if (auto.deviceToken) {
+          localStorage.setItem(STORAGE_DEVICE_TOKEN_KEY, auto.deviceToken);
+        }
+        enterApp();
+        return;
+      } catch {
+        localStorage.removeItem(STORAGE_DEVICE_TOKEN_KEY);
+        clearSession();
+      }
     }
   }
 }

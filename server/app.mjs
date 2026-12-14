@@ -221,6 +221,7 @@ export function createBridgeServer({
       body.code,
       challengeFp,
       uaHash,
+      { rememberDevice: body.rememberDevice === true },
     );
 
     if (!result.ok) {
@@ -230,12 +231,50 @@ export function createBridgeServer({
     }
 
     rateLimiter.recordAuthSuccess(clientIp);
-    sendJson(res, 200, {
+    const responsePayload = {
       authenticated: true,
       sessionToken: result.sessionToken,
       username: result.username,
       expiresInSeconds: result.expiresInSeconds,
       remainingRecoveryCodes: result.remainingRecoveryCodes,
+    };
+    if (result.deviceToken) {
+      responsePayload.deviceToken = result.deviceToken;
+    }
+    sendJson(res, 200, responsePayload);
+  }
+
+  async function handleDeviceLogin(req, res, clientIp) {
+    const gate = rateLimiter.checkAuthAllowed(clientIp);
+    if (!gate.allowed) {
+      sendJson(
+        res,
+        429,
+        { error: 'Too many authentication attempts. Try again later.' },
+        { 'Retry-After': String(gate.retryAfterSeconds) },
+      );
+      return;
+    }
+
+    const body = await readJsonBody(req, AUTH_BODY_LIMIT);
+    const result = await authService.loginWithTrustedDevice(
+      body.deviceToken,
+      getUserAgentHash(req),
+    );
+
+    if (!result.ok) {
+      rateLimiter.recordAuthFailure(clientIp);
+      sendJson(res, 401, { error: 'Trusted device expired or revoked' });
+      return;
+    }
+
+    rateLimiter.recordAuthSuccess(clientIp);
+    sendJson(res, 200, {
+      authenticated: true,
+      sessionToken: result.sessionToken,
+      deviceToken: result.deviceToken,
+      username: result.username,
+      expiresInSeconds: result.expiresInSeconds,
     });
   }
 
@@ -253,13 +292,17 @@ export function createBridgeServer({
     }
 
     if (method === 'POST' && pathname === '/api/auth/logout') {
+      const body = await readJsonBody(req, AUTH_BODY_LIMIT);
       authService.revokeSession(rawToken);
+      if (typeof body.deviceToken === 'string') {
+        await authService.revokeTrustedDevice(body.deviceToken);
+      }
       sendJson(res, 200, { ok: true });
       return;
     }
 
     if (method === 'POST' && pathname === '/api/auth/logout-all') {
-      const revoked = authService.revokeAllSessions();
+      const revoked = await authService.revokeAllSessions();
       sendJson(res, 200, { ok: true, revoked });
       return;
     }
@@ -366,6 +409,11 @@ export function createBridgeServer({
 
       if (req.method === 'POST' && urlObj.pathname === '/api/auth/verify-2fa') {
         await handleVerify2fa(req, res, clientIp);
+        return;
+      }
+
+      if (req.method === 'POST' && urlObj.pathname === '/api/auth/device-login') {
+        await handleDeviceLogin(req, res, clientIp);
         return;
       }
 

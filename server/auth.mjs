@@ -37,8 +37,10 @@ const CHALLENGE_TTL_MS = 2 * 60 * 1000;
 const CHALLENGE_MAX_ATTEMPTS = 3;
 const SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
 const SESSION_ABSOLUTE_TTL_MS = 8 * 60 * 60 * 1000;
+const TRUSTED_DEVICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ACTIVE_SESSIONS = 5;
 const MAX_ACTIVE_CHALLENGES = 100;
+const MAX_TRUSTED_DEVICES = 5;
 
 export function sha256Hex(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex');
@@ -269,6 +271,7 @@ export async function loadAuthConfig(filePath) {
     passwordHash: parsed.passwordHash,
     totpSecret: parsed.totpSecret,
     recoveryHashes: Array.isArray(parsed.recoveryHashes) ? parsed.recoveryHashes : [],
+    trustedDevices: Array.isArray(parsed.trustedDevices) ? parsed.trustedDevices : [],
     lastUsedTotpStep: Number.isInteger(parsed.lastUsedTotpStep)
       ? parsed.lastUsedTotpStep
       : -1,
@@ -283,6 +286,10 @@ export class AuthService {
     this.challengeTtlMs = options.challengeTtlMs ?? CHALLENGE_TTL_MS;
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? SESSION_IDLE_TTL_MS;
     this.sessionAbsoluteTtlMs = options.sessionAbsoluteTtlMs ?? SESSION_ABSOLUTE_TTL_MS;
+    this.trustedDeviceTtlMs = options.trustedDeviceTtlMs ?? TRUSTED_DEVICE_TTL_MS;
+    if (!Array.isArray(this.config.trustedDevices)) {
+      this.config.trustedDevices = [];
+    }
 
     this.challenges = new Map();
     this.sessions = new Map();
@@ -375,7 +382,39 @@ export class AuthService {
     return false;
   }
 
-  async completeTwoFactor(challengeToken, code, challengeFingerprint, sessionFingerprint) {
+  #issueSession(username, sessionFingerprint, current) {
+    if (this.sessions.size >= MAX_ACTIVE_SESSIONS) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest !== undefined) {
+        this.sessions.delete(oldest);
+      }
+    }
+
+    const sessionToken = randomBytes(32).toString('base64url');
+    const sessionHash = sha256Hex(sessionToken);
+    this.sessions.set(sessionHash, {
+      username,
+      fingerprint: String(sessionFingerprint),
+      createdAt: current,
+      idleExpiresAt: current + this.sessionIdleTtlMs,
+      absoluteExpiresAt: current + this.sessionAbsoluteTtlMs,
+    });
+    return sessionToken;
+  }
+
+  #pruneTrustedDevices(current) {
+    this.config.trustedDevices = this.config.trustedDevices.filter(
+      (d) => d && typeof d.tokenHash === 'string' && Number(d.expiresAt) > current,
+    );
+  }
+
+  async completeTwoFactor(
+    challengeToken,
+    code,
+    challengeFingerprint,
+    sessionFingerprint,
+    options = {},
+  ) {
     const current = this.now();
     this.#cleanupExpired(current);
 
@@ -402,9 +441,10 @@ export class AuthService {
     });
 
     let authenticated = false;
+    let shouldPersist = false;
     if (totpResult.valid) {
       this.config.lastUsedTotpStep = totpResult.step;
-      await this.#persistConfig();
+      shouldPersist = true;
       authenticated = true;
     } else if (await this.#tryRecoveryCode(code)) {
       authenticated = true;
@@ -420,29 +460,85 @@ export class AuthService {
     // Single-use challenge burned immediately upon success
     this.challenges.delete(challengeHash);
 
-    if (this.sessions.size >= MAX_ACTIVE_SESSIONS) {
-      const oldest = this.sessions.keys().next().value;
-      if (oldest !== undefined) {
-        this.sessions.delete(oldest);
+    let deviceToken = null;
+    if (options.rememberDevice === true) {
+      this.#pruneTrustedDevices(current);
+      while (this.config.trustedDevices.length >= MAX_TRUSTED_DEVICES) {
+        this.config.trustedDevices.shift();
       }
+      deviceToken = randomBytes(32).toString('base64url');
+      this.config.trustedDevices.push({
+        tokenHash: sha256Hex(deviceToken),
+        fingerprint: String(sessionFingerprint),
+        createdAt: current,
+        lastUsedAt: current,
+        expiresAt: current + this.trustedDeviceTtlMs,
+      });
+      shouldPersist = true;
     }
 
-    const sessionToken = randomBytes(32).toString('base64url');
-    const sessionHash = sha256Hex(sessionToken);
-    this.sessions.set(sessionHash, {
-      username: challenge.username,
-      fingerprint: String(sessionFingerprint),
-      createdAt: current,
-      idleExpiresAt: current + this.sessionIdleTtlMs,
-      absoluteExpiresAt: current + this.sessionAbsoluteTtlMs,
-    });
+    if (shouldPersist) {
+      await this.#persistConfig();
+    }
 
-    return {
+    const sessionToken = this.#issueSession(
+      challenge.username,
+      sessionFingerprint,
+      current,
+    );
+
+    const response = {
       ok: true,
       sessionToken,
       username: challenge.username,
       expiresInSeconds: Math.floor(this.sessionIdleTtlMs / 1000),
       remainingRecoveryCodes: this.config.recoveryHashes.length,
+    };
+    if (deviceToken !== null) {
+      response.deviceToken = deviceToken;
+    }
+    return response;
+  }
+
+  async loginWithTrustedDevice(deviceToken, sessionFingerprint) {
+    const current = this.now();
+    this.#cleanupExpired(current);
+    this.#pruneTrustedDevices(current);
+
+    if (typeof deviceToken !== 'string' || deviceToken.length < 32) {
+      return { ok: false };
+    }
+
+    const incomingHash = sha256Hex(deviceToken);
+    const matched = this.config.trustedDevices.find(
+      (entry) =>
+        constantTimeEqualString(entry.tokenHash, incomingHash) &&
+        constantTimeEqualString(entry.fingerprint, String(sessionFingerprint)),
+    );
+
+    if (!matched) {
+      return { ok: false };
+    }
+
+    // Rotate device token on every auto-login to mitigate token replay
+    const nextDeviceToken = randomBytes(32).toString('base64url');
+    matched.tokenHash = sha256Hex(nextDeviceToken);
+    matched.lastUsedAt = current;
+    matched.expiresAt = current + this.trustedDeviceTtlMs;
+    await this.#persistConfig();
+
+    const sessionToken = this.#issueSession(
+      this.config.username,
+      sessionFingerprint,
+      current,
+    );
+
+    return {
+      ok: true,
+      sessionToken,
+      deviceToken: nextDeviceToken,
+      username: this.config.username,
+      expiresInSeconds: Math.floor(this.sessionIdleTtlMs / 1000),
     };
   }
 
@@ -484,9 +580,29 @@ export class AuthService {
     return this.sessions.delete(sha256Hex(sessionToken));
   }
 
-  revokeAllSessions() {
+  async revokeTrustedDevice(deviceToken) {
+    if (typeof deviceToken !== 'string' || deviceToken.length < 32) {
+      return false;
+    }
+    const incomingHash = sha256Hex(deviceToken);
+    const before = this.config.trustedDevices.length;
+    this.config.trustedDevices = this.config.trustedDevices.filter(
+      (entry) => !constantTimeEqualString(entry.tokenHash, incomingHash),
+    );
+    if (this.config.trustedDevices.length !== before) {
+      await this.#persistConfig();
+      return true;
+    }
+    return false;
+  }
+
+  async revokeAllSessions() {
     const count = this.sessions.size;
     this.sessions.clear();
+    if (this.config.trustedDevices.length > 0) {
+      this.config.trustedDevices = [];
+      await this.#persistConfig();
+    }
     return count;
   }
 }
