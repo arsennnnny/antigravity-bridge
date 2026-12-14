@@ -1,0 +1,16 @@
+{
+  "name": "antigravity-bridge",
+  "version": "1.0.0",
+  "description": "Hardened zero-dependency remote bridge for Google Antigravity 2 with scrypt auth, Google Authenticator TOTP 2FA, and GitHub Pages UI",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "setup": "node server/setup.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "MIT"
+}

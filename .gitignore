@@ -1,0 +1,11 @@
+# Local secrets & runtime state (NEVER commit)
+.env
+.env.*
+auth.json
+*.key
+*.pem
+*.log
+.DS_Store
+node_modules/
+coverage/
+.scannerwork/

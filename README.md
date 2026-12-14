@@ -1,2 +1,46 @@
-# antigravity-bridge
-Hardened zero-dependency remote bridge for Google Antigravity 2 (scrypt + Google Authenticator TOTP 2FA + GitHub Pages UI)
+# Antigravity Bridge
+
+Защищённый веб-мост для удалённого управления локальным **Google Antigravity 2** с телефона через статический интерфейс на **GitHub Pages**.
+
+## Архитектура безопасности
+
+- **GitHub Pages (`docs/`)** хранит **только статический интерфейс**. В репозитории нет ни паролей, ни секретов 2FA, ни адреса вашего ПК, ни токенов.
+- **Локальный бэкенд-sidecar (`server/`)** работает прямо на вашем ПК, слушает **только `127.0.0.1:8787`** и не имеет ни одной сторонней npm-зависимости (нулевая поверхность атак цепочки поставок).
+- **Двухэтапная аутентификация на ПК**:
+  1. Логин + пароль (`scrypt`, `N=65536`, 32-байтная соль, защита от timing-атак).
+  2. 6-значный код **Google Authenticator (TOTP RFC 6238)** с защитой от повторного использования кода (anti-replay) + 8 одноразовых резервных кодов.
+- **Защита от взлома**:
+  - Прогрессивная блокировка при переборе пароля/кода (per-IP и глобальный rate-limit).
+  - Строгий CORS только для `https://arsennnnny.github.io` + поддержка Private Network Access (PNA).
+  - Нулевой `innerHTML` на фронтенде, строгий CSP, безопасный Markdown-рендер (блокировка `javascript:`/`data:` ссылок).
+  - Строгая проверка UUID переписок и границ директории (защита от Path Traversal).
+  - Вызовы `agentapi` только через `execFile(..., { shell: false })` с разделителем `--` (защита от Command Injection).
+- **Транспорт**: рекомендуется **Tailscale Serve** — сервер физически недоступен из публичного интернета (доступ только из вашей личной WireGuard-сети Tailscale + валидный HTTPS-сертификат).
+
+## Быстрая настройка на вашем ПК
+
+### 1. Создайте логин, пароль и привяжите Google Authenticator
+```bash
+cd /home/yaarseny/.gemini/antigravity/scratch/antigravity-bridge
+npm run setup
+```
+Отсканируйте QR-код (или введите ключ вручную) в приложении **Google Authenticator**, подтвердите 6-значным кодом и сохраните 8 резервных кодов. Файл `~/.config/antigravity-bridge/auth.json` создаётся с правами `0600`.
+
+### 2. Включите приватный HTTPS-туннель через Tailscale (рекомендуется)
+```bash
+sudo tailscale up
+tailscale serve --bg --https=443 http://127.0.0.1:8787
+tailscale serve status
+```
+Поставьте приложение **Tailscale** на телефон и войдите в тот же аккаунт. Скопируйте выданный HTTPS-адрес вида `https://<ваш-пк>.<tailnet>.ts.net`.
+
+*(Альтернатива без VPN на телефоне: `cloudflared tunnel --url http://127.0.0.1:8787`, но Tailscale надёжнее — закрывает сервер от всего публичного интернета.)*
+
+### 3. Откройте сайт на телефоне
+Откройте `https://arsennnnny.github.io/antigravity-bridge/`, введите адрес вашего моста (`https://...ts.net`), логин, пароль и 6-значный код из **Google Authenticator**.
+
+## Тесты безопасности
+
+```bash
+npm test
+```
