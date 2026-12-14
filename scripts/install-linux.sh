@@ -21,7 +21,7 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
-if [ "$NODE_MAJOR" -lt 22 ]; then
+if [[ "$NODE_MAJOR" -lt 22 ]]; then
   echo "Ошибка: требуется Node.js >= 22 (сейчас $(node -v))." >&2
   exit 1
 fi
@@ -29,7 +29,7 @@ echo "[OK] Node.js $(node -v) ($(command -v node))"
 
 cd "$REPO_ROOT"
 
-if [ ! -f "$AUTH_FILE" ]; then
+if [[ ! -f "$AUTH_FILE" ]]; then
   echo ""
   echo "Запускаю мастер настройки логина, пароля и Google Authenticator..."
   node "$REPO_ROOT/server/setup.mjs"
